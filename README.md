@@ -2,7 +2,7 @@
 
 A RAG (retrieval-augmented generation) app that answers Database subject questions from my own lecture slides, with citations.
 
-**Status:** work in progress. Text extraction, chunking, and a keyword-search baseline with evaluation are done. Embeddings, answer generation, and the web app are next.
+**Status:** work in progress. Text extraction, chunking, keyword and embedding retrieval, a hybrid search, and an evaluation set are done. Answer generation and the web app are next.
 
 ## 1. Problem
 
@@ -23,13 +23,15 @@ My Database course material is spread across 11 slide decks. When I revise, I of
 
 ## 3. Approach
 
-Current retrieval baseline:
+Retrieval, compared on the same evaluation set:
 
-- TF-IDF (unigrams and bigrams, English stop words, sublinear term frequency) over the 213 chunks
-- Cosine similarity between the question and each chunk, return the top 3
-- Each result carries its file, topic, and slide range, which become the citation
+- **TF-IDF baseline:** unigrams and bigrams, English stop words, sublinear term frequency, cosine similarity
+- **Sentence embeddings:** `all-MiniLM-L6-v2` (384-dimensional vectors), cosine similarity
+- **Hybrid (current default):** TF-IDF and embedding scores each rescaled to 0-1 per query, then mixed 50/50
 
-Planned: sentence embeddings compared against this baseline, then an LLM that answers only from the retrieved chunks, then a Streamlit app.
+Each search returns the top 3 chunks. Each result carries its file, topic, and slide range, which become the citation.
+
+Planned: an LLM that answers only from the retrieved chunks, then a Streamlit app.
 
 ## 4. Evaluation
 
@@ -44,14 +46,19 @@ Planned: sentence embeddings compared against this baseline, then an LLM that an
 |---|---|---|---|---|
 | TF-IDF baseline | 224 | 33/38 (87%) | 38/38 (100%) | 80% |
 | + remove "Learning Objectives" slides | 213 | 33/38 (87%) | 38/38 (100%) | 81% |
+| Embeddings (all-MiniLM-L6-v2) | 213 | 34/38 (89%) | 37/38 (97%) | 84% |
+| Hybrid, 25% TF-IDF | 213 | 34/38 (89%) | 38/38 (100%) | 85% |
+| **Hybrid, 50% TF-IDF (default)** | 213 | 34/38 (89%) | 38/38 (100%) | 86% |
+| Hybrid, 75% TF-IDF | 213 | 33/38 (87%) | 38/38 (100%) | 86% |
 
-**Limitations of this evaluation:** it checks the right *file*, not the right *slide*. The questions were written from the same slides, so they share vocabulary with the text, which favours keyword search. Treat these numbers as optimistic.
+**Limitations of this evaluation:** it checks the right *file*, not the right *slide*. The questions were written from the same slides, so they share vocabulary with the text, which favours keyword search. The hybrid weight was also looked at on the same 38 questions, so part of its gain may not generalise. Treat these numbers as optimistic. A held-out set of new questions is planned. With 38 questions, one question is worth about 2.6 points, so the file-level differences between methods are small; answer-term coverage is the clearer signal.
 
 ## 5. Failure Analysis
 
 - **Generic slides add noise.** "Learning Objectives" slides list keywords from a whole chapter, so they matched many questions without answering any (for example, top-down vs bottom-up design). Removing them gave only a small gain.
 - **Overlapping topics across chapters.** Set operators, surrogate keys, and COMMIT/ROLLBACK are covered in more than one chapter, so the top hit can come from a neighbouring chapter (Q13, Q14, Q24). That is partly defensible, but it hurts Hit@1.
-- **Vocabulary mismatch.** For Q14 (COMMIT/ROLLBACK command group) and Q30 (DA vs DBA), the relevant text exists in the index but ranks 5th or lower, because the question and the slide use different words. This is the main reason to try embeddings.
+- **Vocabulary mismatch.** For Q14 (COMMIT/ROLLBACK command group) and Q30 (DA vs DBA), the relevant text exists in the index but ranks 5th or lower, because the question and the slide use different words. Embeddings fixed Q13, Q14, Q29 and Q37 at rank 1.
+- **Embeddings lose on some terminology questions.** Q26 (transitive dependency) dropped out of the top 3 under embeddings, and Q20 and Q38 lost the top spot, while TF-IDF got all three right. The two methods fail on different questions (7 of 38 differ), which is why mixing them helps: every hybrid weight from 25% to 75% beat both pure methods on coverage (85 to 86% vs 81% and 84%).
 - **Image-only slides.** 27% of slides are unsearchable. The most affected file is `ch05_er-modeling` (22 of 40 slides). Fixing this would need OCR or an image-reading step.
 - **Hit@1 is harsh on multi-source questions.** For Q37, both expected files were in the top 3, but the top hit was a third file.
 - **Reference answers can understate retrieval.** Some low coverage scores come from words in my reference answers that never appear in the slides.
@@ -62,7 +69,8 @@ Planned: sentence embeddings compared against this baseline, then an LLM that an
 - [x] Detect titles, merge multi-slide topics, build chunks
 - [x] 38-question evaluation set
 - [x] TF-IDF baseline with error analysis
-- [ ] Sentence embeddings, compared against the baseline
+- [x] Sentence embeddings and hybrid search, compared against the baseline
+- [ ] Held-out question set to check the hybrid is not overfit to these 38 questions
 - [ ] Evaluate at slide level, not just file level
 - [ ] LLM answers grounded in the retrieved chunks, with slide citations
 - [ ] Streamlit web app and live demo
@@ -76,6 +84,7 @@ study-buddy/
 ├── eval/
 │   └── questions.md   # evaluation questions and reference answers
 ├── 02_extract_text.ipynb   # extraction, cleaning, chunking, TF-IDF baseline
+├── 03_embeddings.ipynb     # sentence embeddings, hybrid search, comparison
 ├── numpy_practice.ipynb    # learning notebook
 └── README.md
 ```
@@ -85,7 +94,7 @@ study-buddy/
 ```bash
 python -m venv .venv
 .venv\Scripts\activate          # Windows PowerShell
-pip install numpy pandas matplotlib jupyter pymupdf pypdf scikit-learn
+pip install numpy pandas matplotlib jupyter pymupdf pypdf scikit-learn sentence-transformers
 ```
 
-Put your own slide PDFs in `data/raw/` (named like `ch01_database-systems_slides.pdf`), then run `02_extract_text.ipynb` from the top.
+Put your own slide PDFs in `data/raw/` (named like `ch01_database-systems_slides.pdf`), then run `02_extract_text.ipynb` and then `03_embeddings.ipynb` from the top.
